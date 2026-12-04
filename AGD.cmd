@@ -96,6 +96,7 @@ IF "%~1"=="anydesk" goto %~1
 IF "%~1"=="red-privada" goto %~1
 IF "%~1"=="boot" goto %~1
 IF "%~1"=="boot-bios" goto %~1
+IF "%~1"=="wmi" goto %~1
 
 
 :next
@@ -950,6 +951,22 @@ if %errorlevel%==1 (
     pause
 )
 
+echo.
+echo   * Comprobando adaptadores de red USB...
+set usbnet=nada
+for /f %%A in ('powershell -NoProfile -Command "@(Get-PnpDevice -Class Net | Where-Object { $_.InstanceId -like \"USB*\" -and $_.Status -eq \"OK\" }).Count"') do set USBNET=%%A
+
+if %usbnet% GTR 0 (
+    echo.
+    echo  * ATENCION *
+    echo    Se han detectado adaptadores de red USB conectados.
+    echo    Para evitar errores en la fusion, desconectarlos antes de continuar.
+    echo    Algunas Notebooks tienen adaptadores de red USB integrados.  
+    echo    Enter para continuar o cerrar la ventana para cancelar.
+    echo.
+    pause
+)
+
 set fusion-TAG=tag
 
 if %2.==. (
@@ -978,23 +995,60 @@ echo.
 set /p fusion-TAG=Escribir tag: 
 goto fusionator-verificartag
 
-
 :fusionator-install
+rem Estoy en la MUNI o AGD?
+ping -w 1000 -n 1 10.10.7.11 >nul
 echo.
-echo   * Comprobando adaptadores de red USB...
-set usbnet=nada
-for /f %%A in ('powershell -NoProfile -Command "@(Get-PnpDevice -Class Net | Where-Object { $_.InstanceId -like \"USB*\" -and $_.Status -eq \"OK\" }).Count"') do set USBNET=%%A
-
-if %usbnet% GTR 0 (
-    echo.
-    echo  * ATENCION *
-    echo    Se han detectado adaptadores de red USB conectados.
-    echo    Para evitar errores en la fusion, desconectarlos antes de continuar.
-    echo    Algunas Notebooks tienen adaptadores de red USB integrados.  
-    echo    Enter para continuar o cerrar la ventana para cancelar.
-    echo.
-    pause
+if "%errorlevel%" == "0" (
+  set GLPI_Server=http://10.10.7.11
+  set Donde_Estoy=MUNI
+  echo  - En MUNI
+) else (
+  set GLPI_Server=https://ping.webhop.org:8889/glpi
+  set Donde_Estoy=AGD
+  echo  - En AGD
 )
+
+rem Estoy en la oficina si "server" resuelve a 192.168.2.10 y responde al ping.
+powershell -NoProfile -NonInteractive -Command "$ProgressPreference = 'SilentlyContinue'; try { $ips = [System.Net.Dns]::GetHostAddresses('server').IPAddressToString; $ping = [System.Net.NetworkInformation.Ping]::new().Send('server', 1000); if (($ips -contains '192.168.2.10') -and ($ping.Status -eq 'Success')) { exit 0 } else { exit 1 } } catch { exit 1 }" >nul 2>&1
+if "%errorlevel%" == "0" (
+  set Donde_Estoy_Fisicamente=AGD
+  echo  - En Oficina
+)
+
+rem Por las dudas si alguien de la muni instala fuera de la muni
+if exist "%SystemDrive%\Post-Install\donde.muni" (
+  set GLPI_Server=http://10.10.7.11
+  set Donde_Estoy=MUNI
+)
+
+
+rem Datos de GLPI
+if "%Donde_Estoy%" == "MUNI" (
+  rem MUNI
+  set UserToquen=QErPHo0ICLIc1CY5d51Woa3cAtTCMnMsNcOpWpWw
+  set AppToquen=Wb4kcaMDptVJwcWh6nUNsxgzy0IAssTgSPiKPPBt
+) else (
+  rem AGD - Estoy en la oficina? Probar si conecto al servidor por FTP
+  powershell -NoProfile -NonInteractive -Command "$ProgressPreference = 'SilentlyContinue'; $tcp = New-Object System.Net.Sockets.TcpClient; $ar = $tcp.BeginConnect('192.168.2.10', 21, $null, $null); if ($ar.AsyncWaitHandle.WaitOne(2000, $false) -and $tcp.Connected) { $tcp.Close(); exit 0 } else { $tcp.Close(); exit 1 }" >nul 2>&1
+
+  if %ERRORLEVEL% EQU 0 (
+      rem Estoy en la oficina
+  ) else (
+      REM Tu codigo si falla
+  )
+
+
+
+  rem ***
+  rem set /p fusion-pass=Contraseña: 
+  set UserToquen=Vga1ouW5Kpb45tPpLWIEW1MlgSiPeW1kB2DwAYgG
+  set AppToquen=rPTLQPXLvp2GJmbheLlbKUPVC5zlEz2fU3x67oHe
+)
+
+set "fusion-log=%ProgramFiles%\GLPI-Agent\logs\glpi-agent.log"
+set "fusion-pattern=New inventory from"
+
 
 echo.
 echo  - Fusionar: %fusion-TAG%
@@ -1005,57 +1059,59 @@ if defined King11-Install (
 )
 timeout 3 >nul
 
-rem Estoy en la MUNI o AGD?
-ping -w 1000 10.10.7.99 >nul
-if "%errorlevel%" == "0" (
-  set GLPI_Server=http://10.10.7.11
-  set Donde_Estoy=MUNI
-  echo  - En MUNI
-) else (
-  set GLPI_Server=http://ping.webhop.org:8888/glpi
-  set Donde_Estoy=AGD
-  echo  - En AGD
-)
-
-rem Por las dudas si alguien de la muni instala fuera de la muni
-if exist "%SystemDrive%\Post-Install\donde.muni" (
-  set GLPI_Server=http://10.10.7.11
-  set Donde_Estoy=MUNI
-)
 
 rem echo  - Configurando firewall...
 netsh advfirewall firewall add rule name="Permitir Ping ICMP v4" protocol=icmpv4:8,any dir=in action=allow >nul
 netsh advfirewall firewall add rule name="Permitir Ping ICMP v6" protocol=icmpv6:8,any dir=in action=allow >nul
 
-if exist "%ProgramFiles%\FusionInventory-Agent\logs\fusioninventory-agent.log" goto fusionator-Fusionar
+if exist "%ProgramFiles%\FusionInventory-Agent\logs\fusioninventory-agent.log" goto fusionator-desinstalar
+goto fusionator-Download
+
+:fusionator-desinstalar
+echo  - Desinstalando FusionInventory Agent viejo...
+start /wait "fusion-uninstall" "%ProgramFiles%\FusionInventory-Agent\Uninstall.exe" /S
+timeout 10 >nul
+rmdir /s /q "%ProgramFiles%\FusionInventory-Agent" >nul 2>&1
+if exist "%ProgramFiles%\FusionInventory-Agent" (
+    echo    ! Error al desinstalar FusionInventory Agent.
+    echo    Desinstalar a mano y continuar.
+    pause
+    goto fusionator-desinstalar
+)
+
 
 :fusionator-Download
-echo  - Descargando FusionInventory Agent...
+echo  - Descargando GLPI Agent...
 if exist "%ProgramW6432%" (
     set fusionator-Bits=x64
 ) ELSE (
     set fusionator-Bits=x86
 )
 
-curl.exe -L --insecure -o "%temp%\FusionInventory-Agent.exe" "https://ping.webhop.org:8889/Sistemas/FusionInventory/fusioninventory-agent_windows-%fusionator-Bits%_2.6.exe1" >nul
+del "%temp%\GLPI-Agent.msi" >nul 2>&1
+curl.exe -L --insecure -o "%temp%\GLPI-Agent.msi" "https://ping.webhop.org:8889/Sistemas/Fusionator/GLPI-Agent-%fusionator-Bits%.msi" >nul
 
-for %%A in ("%temp%\FusionInventory-Agent.exe") do if %%~zA GEQ 1048576 goto fusionator-Instalar
+for %%A in ("%temp%\GLPI-Agent.msi") do if %%~zA GEQ 1048576 goto fusionator-Instalar
 
 echo    ! Error al descargar FusionInventory Agent.
 echo    Reintentar?
 pause
 goto fusionator-Download
 
-:fusionator-Instalar
 
+:fusionator-Instalar
 echo  - Instalando...
-set fusion-comando=/acceptlicense /add-firewall-exception /execmode=service /installtasks=full /no-start-menu /runnow /S /scan-homedirs /server="%GLPI_Server%/plugins/fusioninventory/"
-start /b /wait "fusion" "%temp%\FusionInventory-Agent.exe" %fusion-comando% /tag="%fusion-TAG%"
-sc failure FusionInventory-Agent reset= 86400 actions= restart/60000/restart/60000/restart/60000
+set fusion-comando=/passive REINSTALL=feat_AGENT REINSTALLMODE=vomus ADDLOCAL=ALL ADD_FIREWALL_EXCEPTION=1 ADDLOCAL=ALL EXECMODE=1 NO_SSL_CHECK=1 QUICKINSTALL=1 SCAN_PROFILES=1 TASK_FREQUENCY=daily TASK_DAILY_MODIFIER=1 SERVER=%GLPI_Server%/marketplace/glpiinventory/ TAG=%fusion-TAG%
+
+start /b /wait "fusion" msiexec.exe /i "%temp%\GLPI-Agent.msi" %fusion-comando%
+sc failure glpi-Agent reset= 86400 actions= restart/60000/restart/60000/restart/60000
+
+del "%temp%\GLPI-Agent.msi" >nul 2>&1
 
 :fusionator-Fusionar
-net start FusionInventory-Agent >nul 2>&1
-del "%ProgramFiles%\FusionInventory-Agent\logs\fusioninventory-agent.log" >nul 2>&1
+net start glpi-Agent >nul 2>&1
+del "%fusion-log%" >nul 2>&1
+
 
 timeout 5 >nul
 :fusionator-Fusionar-now
@@ -1070,14 +1126,11 @@ if "%FusionOK%" == "False" (
 echo.
 <nul set /p "=-- Fusionando" 
 
-set "log=%ProgramFiles%\FusionInventory-Agent\logs\fusioninventory-agent.log"
-set "pattern=New inventory from"
-
 set fusionator-timeout=0
 :fusionator-waitloop
 set "found="
     <nul set /p "=." 
-    findstr /c:"%pattern%" "%log%" >nul 2>&1 && set "found=1"
+    findstr /c:"%fusion-pattern%" "%fusion-log%" >nul 2>&1 && set "found=1"
     if defined found (
         echo(
         goto fusionator-found
@@ -1093,24 +1146,13 @@ set "found="
 goto fusionator-waitloop
 
 :fusionator-found
-for /f "tokens=1,* delims=]" %%a in ('findstr /c:"%pattern%" "%log%"') do (
+for /f "tokens=1,* delims=]" %%a in ('findstr /c:"%fusion-pattern%" "%fusion-log%"') do (
     for /f "tokens=5" %%x in ("%%b") do set "target=%%x"
 )
 echo.
 echo  - Inventario detectado: %target%
 echo  - Obteniendo ID de GLPI...
 timeout /t 5 >nul
-
-rem Datos de GLPI
-if "%Donde_Estoy%" == "MUNI" (
-  rem MUNI
-  set UserToquen=QErPHo0ICLIc1CY5d51Woa3cAtTCMnMsNcOpWpWw
-  set AppToquen=Wb4kcaMDptVJwcWh6nUNsxgzy0IAssTgSPiKPPBt
-) else (
-  rem AGD
-  set UserToquen=Vga1ouW5Kpb45tPpLWIEW1MlgSiPeW1kB2DwAYgG
-  set AppToquen=rPTLQPXLvp2GJmbheLlbKUPVC5zlEz2fU3x67oHe
-)
 
 rem Obtener token de sesión
 :fusionator-SessionToquen
@@ -1123,13 +1165,7 @@ if not defined SessionToquen (
 )
 
 :fusionator-TargetID
-if "%Donde_Estoy%" == "MUNI" (
-  rem MUNI
-  for /f "tokens=2 delims=:" %%a in ('powershell -NoLogo -NoProfile -Command "$url='%GLPI_Server%/apirest.php/PluginFusioninventoryAgent?range=0-50000';  $headers=@{'Session-Token'='%SessionToquen%';'App-Token'='%APPTOQUEN%'};   $data=Invoke-RestMethod -Uri $url -Headers $headers;   $agent=$data | Where-Object { $_.name -eq '%TARGET%' -or $_.device_id -eq '%TARGET%' } | Select-Object -First 1 computers_id;   $agent | Format-List"') do set "TargetID=%%a"
-  ) else (
-  rem AGD
   for /f "tokens=2 delims=:" %%a in ('powershell -NoLogo -NoProfile -Command "$url='%GLPI_Server%/apirest.php/Agent?range=0-50000'; $headers=@{'Session-Token'='%SessionToquen%';'App-Token'='%APPTOQUEN%'}; $data=Invoke-RestMethod -Uri $url -Headers $headers; $agent=$data | Where-Object { $_.deviceid -eq '%TARGET%' -and $_.itemtype -eq 'Computer' } | Select-Object -First 1; Write-Output ('ID:' + $agent.items_id)"') do set "TargetID=%%a"
-)
 
 if not defined TargetID (
     echo   - Esperando a GLPI...
@@ -1146,13 +1182,19 @@ if "%TargetID%" == "0" (
 rem Cerrar sesión
 powershell -NoLogo -NoProfile -Command "Invoke-RestMethod -Uri '%GLPI_Server%/apirest.php/killSession' -Method POST -Body '{\"session_token\": \"%SessionToquen%\"}' -ContentType 'application/json' -Headers @{ 'App-Token' = '%AppToquen%' }"
 
+for /f "delims=0123456789" %%A in ("%TargetID%") do (
+  echo   ! Error: El ID no es un numero: %TargetID%
+  pause
+  exit /b
+)
+
 rem Guardar TargetID en post-install para HDSentinel
 echo %TargetID%>"%SystemDrive%\Post-Install\fusion-TargetID.txt"
 
 echo  - Renombrando equipo a:
 echo   Nombre: ID%TargetID%
 echo    Grupo: %fusion-TAG%
-timeout 5 >nul
+timeout 6
 
 rem Comprobar si estoy en dominio o grupo de trabajo
 for /f %%A in ('powershell -NoLogo -NoProfile -Command "(Get-CimInstance Win32_ComputerSystem).PartOfDomain"') do set fusionator-DOMAIN=%%A
@@ -1177,7 +1219,7 @@ reg add "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" /v Hostname /t
 
 echo.
 echo  - Actualizando nuevo nombre en GLPI...
-call "%PROGRAMFILES%\FusionInventory-Agent\fusioninventory-agent.bat"
+call "%PROGRAMFILES%\GLPI-Agent\glpi-agent.bat" --force
 echo.
 echo Listo!
 echo.
